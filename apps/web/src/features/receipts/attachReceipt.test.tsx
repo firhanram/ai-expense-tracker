@@ -95,7 +95,12 @@ describe("attaching a Receipt", () => {
     expect(await within(log()).findByText("Got it.")).toBeInTheDocument()
     expect(uploads.map((file) => file.type)).toEqual(["image/jpeg"])
     expect(sent).toEqual([
-      { message: "here's the indomaret one", clientDate: "2026-11-25", receiptKey: "rk-1" },
+      {
+        message: "here's the indomaret one",
+        clientDate: "2026-11-25",
+        receiptKey: "rk-1",
+        messageId: expect.any(String),
+      },
     ])
     const mine = within(log()).getByRole("article", { name: "You" })
     expect(within(mine).getByRole("img", { name: "Receipt" })).toBeInTheDocument()
@@ -113,7 +118,12 @@ describe("attaching a Receipt", () => {
 
     expect(await within(log()).findByText("Got it.")).toBeInTheDocument()
     expect(sent).toEqual([
-      { message: "Here's a receipt.", clientDate: "2026-11-25", receiptKey: "rk-1" },
+      {
+        message: "Here's a receipt.",
+        clientDate: "2026-11-25",
+        receiptKey: "rk-1",
+        messageId: expect.any(String),
+      },
     ])
   })
 
@@ -128,7 +138,9 @@ describe("attaching a Receipt", () => {
     await userEvent.type(composer(), "lunch 50rb{Enter}")
     await within(log()).findByText("Got it.")
     expect(uploads).toEqual([])
-    expect(sent).toEqual([{ message: "lunch 50rb", clientDate: "2026-11-25" }])
+    expect(sent).toEqual([
+      { message: "lunch 50rb", clientDate: "2026-11-25", messageId: expect.any(String) },
+    ])
   })
 
   it("refuses a file that is not a JPEG, PNG or WebP, and says so", async () => {

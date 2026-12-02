@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { testIssuer } from "../../testing/access.ts"
 import { callApiWithModel, sendChat } from "../../testing/callWithModel.ts"
 import { anError, readData, readError } from "../../testing/envelope.ts"
+import { captureLogs, linesSaying } from "../../testing/logs.ts"
 import { shownEarlier } from "../../testing/shownEarlier.ts"
 import {
   failsMidway,
@@ -137,12 +138,91 @@ describe("POST /api/chat", () => {
     expect(bubbles(await history(model.layer))).toEqual([["user", "hi"]])
   })
 
+  describe("a retried message", () => {
+    const messageId = "5f0c1b2e-7d4a-4c3e-9b1a-2f6e8d9c0a11"
+
+    it("is stored under the id the client sent", async () => {
+      const model = scriptedLanguageModel(textReply("Noted."))
+
+      await sendChat(model.layer, { message: "hi", clientDate, messageId })
+
+      const page = await history(model.layer)
+      expect(page.messages.find((message) => message.role === "user")?.id).toBe(messageId)
+    })
+
+    it("is stored once when the same id is sent again after the model failed", async () => {
+      const model = makeFakeLanguageModel((call) =>
+        call === 0 ? unreachable() : textReply("Noted."),
+      )
+
+      const failed = await sendChat(model.layer, { message: "warteg 21rb", clientDate, messageId })
+      const retried = await sendChat(model.layer, { message: "warteg 21rb", clientDate, messageId })
+
+      expect(failed.status).toBe(503)
+      expect(retried.status).toBe(200)
+      expect(bubbles(await history(model.layer))).toEqual([
+        ["assistant", "Noted."],
+        ["user", "warteg 21rb"],
+      ])
+    })
+
+    it("reaches the model once, not as two user messages", async () => {
+      const model = makeFakeLanguageModel((call) =>
+        call === 0 ? unreachable() : textReply("Noted."),
+      )
+
+      await sendChat(model.layer, { message: "warteg 21rb", clientDate, messageId })
+      await sendChat(model.layer, { message: "warteg 21rb", clientDate, messageId })
+
+      const sent = transcript(model.calls[1]!.prompt).filter((line) => line.startsWith("user: "))
+      expect(sent).toEqual(["user: warteg 21rb"])
+    })
+
+    it("gets an id of its own when the id sent is an assistant message's", async () => {
+      const model = scriptedLanguageModel(textReply("One."), textReply("Two."))
+      const first = await sendChat(model.layer, { message: "one", clientDate })
+      const replyId = first.headers.get("x-chat-message-id")!
+
+      const response = await sendChat(model.layer, {
+        message: "two",
+        clientDate,
+        messageId: replyId,
+      })
+
+      expect(response.status).toBe(200)
+      expect(bubbles(await history(model.layer))).toEqual([
+        ["assistant", "Two."],
+        ["user", "two"],
+        ["assistant", "One."],
+        ["user", "one"],
+      ])
+    })
+
+    it("keeps a new message apart from the one before it", async () => {
+      const model = scriptedLanguageModel(textReply("One."), textReply("Two."))
+
+      await sendChat(model.layer, { message: "one", clientDate, messageId })
+      await sendChat(model.layer, {
+        message: "two",
+        clientDate,
+        messageId: "0b8f2a64-3c1d-4e5f-a6b7-c8d9e0f1a2b3",
+      })
+
+      expect(bubbles(await history(model.layer))).toEqual([
+        ["assistant", "Two."],
+        ["user", "two"],
+        ["assistant", "One."],
+        ["user", "one"],
+      ])
+    })
+  })
+
   describe("with the real provider client", () => {
     afterEach(() => {
       vi.unstubAllGlobals()
     })
 
-    it("answers 429 TOO_MANY_REQUESTS when the provider rate limits, keeping the message", async () => {
+    it("answers 429 TOO_MANY_REQUESTS when the provider rate limits, keeping the message and logging why", async () => {
       // Only the provider rate limits; the Access team's keys stay reachable.
       const unstubbed = globalThis.fetch
       vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) =>
@@ -155,9 +235,21 @@ describe("POST /api/chat", () => {
       )
       const provider = ModelProviderLive({ apiKey: "sk-test" })
 
-      const response = await sendChat(provider, { message: "hi", clientDate })
+      const { result: response, lines } = await captureLogs(() =>
+        sendChat(provider, { message: "hi", clientDate }),
+      )
 
       expect(response.status).toBe(429)
+      expect(linesSaying(lines, "Model failed before its first word")).toEqual([
+        expect.objectContaining({
+          level: "WARN",
+          annotations: expect.objectContaining({
+            "model.reason": "RateLimitError",
+            "model.status": 429,
+            "model.body": expect.stringContaining("Rate limit reached"),
+          }),
+        }),
+      ])
       expect(await readError(response.body)).toEqual(anError("TOO_MANY_REQUESTS"))
       expect(bubbles(await history(provider))).toEqual([["user", "hi"]])
     })

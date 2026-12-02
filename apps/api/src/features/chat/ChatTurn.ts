@@ -8,7 +8,7 @@ import {
 } from "@expense/contract"
 import { joinReply, splitReply } from "@expense/ui/server"
 import { type Cause, Effect, Exit, Option, Queue, Scope, Sink, Stream } from "effect"
-import { type AiError, LanguageModel, type Prompt, type Response, type Toolkit } from "effect/ai"
+import { AiError, LanguageModel, type Prompt, type Response, type Toolkit } from "effect/ai"
 import { receiptNote, type TurnReceipt } from "../receipts/TurnReceipt.ts"
 import { WaitUntil } from "../../WaitUntil.ts"
 import { type AgentLoopError, runAgentLoop } from "./AgentLoop.ts"
@@ -109,6 +109,31 @@ export const buildPrompt = (
   },
 ]
 
+const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text)
+
+/**
+ * What the log needs to explain a model failure: the AI layer's
+ * classification, the provider's HTTP status and the start of its response
+ * body, which is where a provider says why it refused. Anything that is not
+ * an `AiError` (a tool handler's failure) is described by its message.
+ */
+export const describeModelError = (error: unknown): Record<string, unknown> => {
+  if (!AiError.isAiError(error)) {
+    return { "model.error": error instanceof Error ? clip(error.message, 500) : String(error) }
+  }
+  const { reason } = error
+  const http = "http" in reason ? reason.http : undefined
+  return {
+    // oxlint-disable-next-line no-underscore-dangle -- `_tag` is how Effect names an error's kind.
+    "model.reason": reason._tag,
+    "model.method": `${error.module}.${error.method}`,
+    "model.message": clip(error.message, 500),
+    "model.retryable": error.isRetryable,
+    ...(http?.response === undefined ? {} : { "model.status": http.response.status }),
+    ...(http?.body === undefined ? {} : { "model.body": clip(http.body, 1000) }),
+  }
+}
+
 /**
  * A provider 429 (rate limited) is `ModelRateLimited`, sent as
  * `TOO_MANY_REQUESTS`; any other failure before the first word is
@@ -136,11 +161,22 @@ const firstChunk = <E>(prose: Stream.Stream<string, E>) =>
     return { head, rest: rest.pipe(Stream.ensuring(Scope.close(scope, Exit.void))) }
   })
 
+/** The message the Chat already holds under the id the client sent, if any. */
+const storedUnder = (deps: ChatTurnDeps, id: string | undefined) =>
+  id === undefined ? Effect.succeedNone : deps.history.find(id)
+
+/** The messages before the one with this id; all of them when it is not among them. */
+const before = (messages: ReadonlyArray<ChatMessage>, id: string | undefined) => {
+  const index = messages.findIndex((message) => message.id === id)
+  return index === -1 ? messages : messages.slice(0, index)
+}
+
 export interface ChatTurnDeps {
   readonly model: LanguageModel.LanguageModel
   readonly history: {
     readonly recent: (count: number) => Effect.Effect<ReadonlyArray<ChatMessage>>
     readonly append: (message: NewChatMessage) => Effect.Effect<void>
+    readonly find: (id: string) => Effect.Effect<Option.Option<ChatMessage>>
   }
   /** The agent's tools, their handlers bound to this turn's client date. */
   readonly toolkit: Toolkit.WithHandler<ChatTools>
@@ -173,15 +209,27 @@ export interface ChatTurnDeps {
  * An empty reply is a 200 with an empty body, and is stored as such.
  * Returns the reply's stream and the id it is stored under, made up front
  * so the client can be told it before the reply ends.
+ *
+ * A retry sends the `messageId` of a user message already stored: it is not
+ * stored again, and the model reads the Chat as it stood when it was first
+ * sent, so it sees the message once, as the newest.
  */
 export const runChatTurn = (deps: ChatTurnDeps, request: SendChatMessage, receipt?: TurnReceipt) =>
   Effect.gen(function* () {
-    const history = yield* deps.history.recent(contextMessages)
-    yield* deps.history.append({
-      role: "user",
-      content: request.message,
-      receiptKey: receipt?.key ?? null,
-    })
+    const recent = yield* deps.history.recent(contextMessages)
+    const stored = yield* storedUnder(deps, request.messageId)
+    // A retry: the user message is stored already. An id an assistant message
+    // holds is no retry, and the message gets an id of its own.
+    const resent = Option.exists(stored, (message) => message.role === "user")
+    const history = resent ? before(recent, request.messageId) : recent
+    if (!resent) {
+      yield* deps.history.append({
+        id: Option.isSome(stored) ? undefined : request.messageId,
+        role: "user",
+        content: request.message,
+        receiptKey: receipt?.key ?? null,
+      })
+    }
 
     const shown = shownIds(history).slice(-maxShownLookups)
     const shownNote =
@@ -205,7 +253,14 @@ export const runChatTurn = (deps: ChatTurnDeps, request: SendChatMessage, receip
       Stream.provideService(LanguageModel.LanguageModel, deps.model),
     )
 
-    const { head, rest } = yield* firstChunk(prose).pipe(Effect.mapError(toUnreachable))
+    const { head, rest } = yield* firstChunk(prose).pipe(
+      Effect.tapError((error) =>
+        Effect.logWarning("Model failed before its first word").pipe(
+          Effect.annotateLogs(describeModelError(error)),
+        ),
+      ),
+      Effect.mapError(toUnreachable),
+    )
 
     const messageId = crypto.randomUUID()
     const chunks = yield* Queue.unbounded<string, AgentLoopError<ChatTools> | Cause.Done>()
@@ -219,7 +274,11 @@ export const runChatTurn = (deps: ChatTurnDeps, request: SendChatMessage, receip
 
     const writeReply = Stream.concat(Stream.fromIterable(Option.toArray(head)), rest).pipe(
       Stream.runForEach(emit),
-      Effect.tapError((error) => Effect.logError("Chat reply failed mid-stream", error)),
+      Effect.tapError((error) =>
+        Effect.logError("Chat reply failed mid-stream").pipe(
+          Effect.annotateLogs(describeModelError(error)),
+        ),
+      ),
       Effect.onExit((exit) =>
         Effect.gen(function* () {
           const tail = yield* afterModel(reply)

@@ -16,6 +16,7 @@ import { sweepOrphanReceipts } from "./features/receipts/OrphanSweep.ts"
 import { ReceiptsLive } from "./features/receipts/ReceiptsLive.ts"
 import { ReceiptStoreLive } from "./features/receipts/ReceiptStore.ts"
 import { ReportsLive } from "./features/reports/ReportsLive.ts"
+import { LoggerLive, requestLog } from "./RequestLog.ts"
 
 /**
  * Workers run each request's fibers in that request's async context, so the
@@ -51,10 +52,15 @@ export const makeApp = (env: Cloudflare.Env, overrides: AppOverrides = {}) =>
     Layer.provide(D1Client.layer({ db: env.DB })),
     Layer.provide(HttpServer.layerServices),
     Layer.provideMerge(SyncScheduler),
+    Layer.provideMerge(LoggerLive),
   )
 
+/** Effect's own response log is off: `requestLog` writes one line per request instead. */
 export const makeHandler = (env: Cloudflare.Env, overrides?: AppOverrides) =>
-  HttpRouter.toWebHandler(makeApp(env, overrides))
+  HttpRouter.toWebHandler(makeApp(env, overrides), {
+    disableLogger: true,
+    middleware: requestLog,
+  })
 
 /**
  * The cron trigger: sweeps Receipts no Expense holds (`OrphanSweep.ts`).
@@ -65,7 +71,12 @@ export const runScheduled = (env: Cloudflare.Env, scheduledTime: number) =>
   sweepOrphanReceipts(new Date(scheduledTime)).pipe(
     Effect.tap((deleted) => Effect.logInfo(`Swept ${deleted} orphan Receipts`)),
     Effect.provide(
-      Layer.mergeAll(ReceiptStoreLive(env.RECEIPTS), D1Client.layer({ db: env.DB }), SyncScheduler),
+      Layer.mergeAll(
+        ReceiptStoreLive(env.RECEIPTS),
+        D1Client.layer({ db: env.DB }),
+        SyncScheduler,
+        LoggerLive,
+      ),
     ),
     Effect.runPromise,
   )

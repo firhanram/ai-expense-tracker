@@ -171,7 +171,9 @@ describe("sending", () => {
 
     expect(within(log()).getByText("buy cloth 70rb")).toBeInTheDocument()
     expect(composer()).toHaveValue("")
-    expect(sent).toEqual([{ message: "buy cloth 70rb", clientDate: "2026-11-25" }])
+    expect(sent).toEqual([
+      { message: "buy cloth 70rb", clientDate: "2026-11-25", messageId: expect.any(String) },
+    ])
 
     stream.write("Logged ")
     expect(await within(log()).findByText("Logged")).toBeInTheDocument()
@@ -250,6 +252,7 @@ describe("sending", () => {
     first.end()
     expect(await within(log()).findByText("Second reply.")).toBeInTheDocument()
     expect(sent.map((body) => body.message)).toEqual(["one", "two"])
+    expect(new Set(sent.map((body) => body.messageId)).size).toBe(2)
   })
 
   it("shows the prose of a streamed reply that writes a program", async () => {
@@ -275,7 +278,9 @@ describe("the date picker", () => {
 
     await userEvent.type(composer(), "lunch 45rb{Enter}")
 
-    expect(sent).toEqual([{ message: "lunch 45rb", clientDate: "2026-11-24" }])
+    expect(sent).toEqual([
+      { message: "lunch 45rb", clientDate: "2026-11-24", messageId: expect.any(String) },
+    ])
     expect(screen.getByRole("button", { name: "Expense date: Today" })).toBeInTheDocument()
   })
 
@@ -315,6 +320,8 @@ describe("errors", () => {
     expect(await within(log()).findByText("Logged.")).toBeInTheDocument()
     expect(within(log()).queryByText(/Couldn't reach the model\./)).toBeNull()
     expect(sent.map((body) => body.message)).toEqual(["lunch 45rb", "lunch 45rb"])
+    // The same id both times, so the server stores the message once.
+    expect(sent[1]?.messageId).toBe(sent[0]?.messageId)
   })
 
   it("tells an empty reply apart from an unreachable model", async () => {

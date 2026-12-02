@@ -13,7 +13,8 @@ const reasonFor = (error: unknown): SendChatFailureReason => {
 
 /**
  * A turn: its Receipt, if any, uploaded first, then the message with the
- * Receipt's key. A Receipt uploads once, so a retried turn reuses its key.
+ * Receipt's key. A Receipt uploads once, so a retried turn reuses its key,
+ * as it reuses the message's id.
  */
 export const createSendTurn = (sendChat: SendChat, uploadReceipt: UploadReceipt): SendTurn => {
   const keys = new WeakMap<File, Promise<ReceiptKey>>()
@@ -26,8 +27,8 @@ export const createSendTurn = (sendChat: SendChat, uploadReceipt: UploadReceipt)
     return key
   }
 
-  return async ({ message, clientDate, receipt }) => {
-    if (receipt === null) return sendChat({ message, clientDate })
+  return async ({ message, clientDate, receipt, messageId }) => {
+    if (receipt === null) return sendChat({ message, clientDate, messageId })
     const receiptKey = await keyFor(receipt).catch((error: unknown) => {
       throw new SendChatFailure({ reason: reasonFor(error) })
     })
@@ -35,6 +36,7 @@ export const createSendTurn = (sendChat: SendChat, uploadReceipt: UploadReceipt)
       message: message === "" ? receiptOnlyMessage : message,
       clientDate,
       receiptKey,
+      messageId,
     })
   }
 }
