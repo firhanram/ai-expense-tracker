@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { testIssuer } from "../../testing/access.ts"
 import { callApiWithModel, sendChat } from "../../testing/callWithModel.ts"
 import { anError, readData, readError } from "../../testing/envelope.ts"
+import { captureLogs, linesSaying } from "../../testing/logs.ts"
 import { shownEarlier } from "../../testing/shownEarlier.ts"
 import {
   failsMidway,
@@ -142,7 +143,7 @@ describe("POST /api/chat", () => {
       vi.unstubAllGlobals()
     })
 
-    it("answers 429 TOO_MANY_REQUESTS when the provider rate limits, keeping the message", async () => {
+    it("answers 429 TOO_MANY_REQUESTS when the provider rate limits, keeping the message and logging why", async () => {
       // Only the provider rate limits; the Access team's keys stay reachable.
       const unstubbed = globalThis.fetch
       vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) =>
@@ -155,9 +156,21 @@ describe("POST /api/chat", () => {
       )
       const provider = ModelProviderLive({ apiKey: "sk-test" })
 
-      const response = await sendChat(provider, { message: "hi", clientDate })
+      const { result: response, lines } = await captureLogs(() =>
+        sendChat(provider, { message: "hi", clientDate }),
+      )
 
       expect(response.status).toBe(429)
+      expect(linesSaying(lines, "Model failed before its first word")).toEqual([
+        expect.objectContaining({
+          level: "WARN",
+          annotations: expect.objectContaining({
+            "model.reason": "RateLimitError",
+            "model.status": 429,
+            "model.body": expect.stringContaining("Rate limit reached"),
+          }),
+        }),
+      ])
       expect(await readError(response.body)).toEqual(anError("TOO_MANY_REQUESTS"))
       expect(bubbles(await history(provider))).toEqual([["user", "hi"]])
     })

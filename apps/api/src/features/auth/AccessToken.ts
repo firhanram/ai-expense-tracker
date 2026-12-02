@@ -24,6 +24,7 @@ const Claims = Schema.fromJsonString(
     iss: Schema.String,
     exp: Schema.Number,
     nbf: Schema.optional(Schema.Number),
+    iat: Schema.optional(Schema.Number),
   }),
 )
 
@@ -64,6 +65,35 @@ const decodeSegment = <A>(schema: Schema.Codec<A, string>, segment: string) => {
   if (bytes === undefined) return Option.none<A>()
   return Schema.decodeUnknownOption(schema)(new TextDecoder().decode(bytes))
 }
+
+/** Why a token was refused, for the log; never sent to the client. */
+export type RefusalReason =
+  | "malformed"
+  | "wrong-audience"
+  | "wrong-issuer"
+  | "expired"
+  | "not-yet-valid"
+  | "unknown-key"
+  | "bad-signature"
+  | "error"
+
+/**
+ * What the verifier found. A refusal carries what tells the reasons apart in
+ * the log: the token's key id and times (none of them secret), how old the
+ * cached key set was, and, for `error`, what threw. Never the token itself.
+ */
+export type Verdict =
+  | { readonly valid: true }
+  | {
+      readonly valid: false
+      readonly reason: RefusalReason
+      readonly detail: Readonly<Record<string, unknown>>
+    }
+
+const refuse = (
+  reason: RefusalReason,
+  detail: Readonly<Record<string, unknown>> = {},
+): Verdict => ({ valid: false, reason, detail })
 
 interface KeySet {
   readonly keys: ReadonlyMap<string, CryptoKey>
@@ -108,42 +138,58 @@ export const makeAccessVerifier = (config: AccessConfig) => {
     return pending
   }
 
-  const keyFor = async (kid: string): Promise<CryptoKey | undefined> => {
+  /** The key named `kid`, if the team publishes it, and the set it was looked up in. */
+  const keyFor = async (kid: string): Promise<{ key: CryptoKey | undefined; set: KeySet }> => {
     let set = await (cached ?? refresh())
     if (Date.now() - set.fetchedAt > keysTtlMs) set = await refresh()
     const key = set.keys.get(kid)
-    if (key !== undefined || Date.now() - set.fetchedAt < refetchCooldownMs) return key
-    return (await refresh()).keys.get(kid)
+    if (key !== undefined || Date.now() - set.fetchedAt < refetchCooldownMs) return { key, set }
+    set = await refresh()
+    return { key: set.keys.get(kid), set }
   }
 
-  /** True only for a token that passes every check. Never throws. */
-  return async (token: string): Promise<boolean> => {
+  /** Valid only for a token that passes every check; otherwise why not. Never throws. */
+  return async (token: string): Promise<Verdict> => {
+    const now = Date.now() / 1000
     try {
       const parts = token.split(".")
-      if (parts.length !== 3) return false
+      if (parts.length !== 3) return refuse("malformed", { segments: parts.length })
       const [headerPart = "", payloadPart = "", signaturePart = ""] = parts
       const header = decodeSegment(Header, headerPart)
       const claims = decodeSegment(Claims, payloadPart)
       const signature = base64urlDecode(signaturePart)
-      if (Option.isNone(header) || Option.isNone(claims) || signature === undefined) return false
+      if (Option.isNone(header) || Option.isNone(claims) || signature === undefined) {
+        return refuse("malformed", {
+          header: Option.isSome(header),
+          claims: Option.isSome(claims),
+          signature: signature !== undefined,
+        })
+      }
 
-      const { aud, iss, exp, nbf } = claims.value
-      const now = Date.now() / 1000
+      const { kid } = header.value
+      const { aud, iss, exp, nbf, iat } = claims.value
+      const times = { kid, iat, exp, nbf, now: Math.floor(now) }
       const audiences: ReadonlyArray<string> = typeof aud === "string" ? [aud] : aud
-      if (!audiences.includes(config.aud) || iss !== issuer) return false
-      if (exp + leewaySeconds <= now || (nbf !== undefined && nbf - leewaySeconds > now))
-        return false
+      if (!audiences.includes(config.aud)) return refuse("wrong-audience", times)
+      if (iss !== issuer) return refuse("wrong-issuer", { ...times, iss })
+      if (exp + leewaySeconds <= now) return refuse("expired", times)
+      if (nbf !== undefined && nbf - leewaySeconds > now) return refuse("not-yet-valid", times)
 
-      const key = await keyFor(header.value.kid)
-      if (key === undefined) return false
-      return await crypto.subtle.verify(
+      const { key, set } = await keyFor(kid)
+      const keys = { knownKids: [...set.keys.keys()], keysAgeMs: Date.now() - set.fetchedAt }
+      if (key === undefined) return refuse("unknown-key", { ...times, ...keys })
+      const verified = await crypto.subtle.verify(
         rs256,
         key,
         signature,
         new TextEncoder().encode(`${headerPart}.${payloadPart}`),
       )
-    } catch {
-      return false
+      return verified ? { valid: true } : refuse("bad-signature", { ...times, ...keys })
+    } catch (error) {
+      return refuse("error", {
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+        now: Math.floor(now),
+      })
     }
   }
 }

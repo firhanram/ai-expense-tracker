@@ -8,7 +8,7 @@ import {
 } from "@expense/contract"
 import { joinReply, splitReply } from "@expense/ui/server"
 import { type Cause, Effect, Exit, Option, Queue, Scope, Sink, Stream } from "effect"
-import { type AiError, LanguageModel, type Prompt, type Response, type Toolkit } from "effect/ai"
+import { AiError, LanguageModel, type Prompt, type Response, type Toolkit } from "effect/ai"
 import { receiptNote, type TurnReceipt } from "../receipts/TurnReceipt.ts"
 import { WaitUntil } from "../../WaitUntil.ts"
 import { type AgentLoopError, runAgentLoop } from "./AgentLoop.ts"
@@ -109,6 +109,31 @@ export const buildPrompt = (
   },
 ]
 
+const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text)
+
+/**
+ * What the log needs to explain a model failure: the AI layer's
+ * classification, the provider's HTTP status and the start of its response
+ * body, which is where a provider says why it refused. Anything that is not
+ * an `AiError` (a tool handler's failure) is described by its message.
+ */
+export const describeModelError = (error: unknown): Record<string, unknown> => {
+  if (!AiError.isAiError(error)) {
+    return { "model.error": error instanceof Error ? clip(error.message, 500) : String(error) }
+  }
+  const { reason } = error
+  const http = "http" in reason ? reason.http : undefined
+  return {
+    // oxlint-disable-next-line no-underscore-dangle -- `_tag` is how Effect names an error's kind.
+    "model.reason": reason._tag,
+    "model.method": `${error.module}.${error.method}`,
+    "model.message": clip(error.message, 500),
+    "model.retryable": error.isRetryable,
+    ...(http?.response === undefined ? {} : { "model.status": http.response.status }),
+    ...(http?.body === undefined ? {} : { "model.body": clip(http.body, 1000) }),
+  }
+}
+
 /**
  * A provider 429 (rate limited) is `ModelRateLimited`, sent as
  * `TOO_MANY_REQUESTS`; any other failure before the first word is
@@ -205,7 +230,14 @@ export const runChatTurn = (deps: ChatTurnDeps, request: SendChatMessage, receip
       Stream.provideService(LanguageModel.LanguageModel, deps.model),
     )
 
-    const { head, rest } = yield* firstChunk(prose).pipe(Effect.mapError(toUnreachable))
+    const { head, rest } = yield* firstChunk(prose).pipe(
+      Effect.tapError((error) =>
+        Effect.logWarning("Model failed before its first word").pipe(
+          Effect.annotateLogs(describeModelError(error)),
+        ),
+      ),
+      Effect.mapError(toUnreachable),
+    )
 
     const messageId = crypto.randomUUID()
     const chunks = yield* Queue.unbounded<string, AgentLoopError<ChatTools> | Cause.Done>()
@@ -219,7 +251,11 @@ export const runChatTurn = (deps: ChatTurnDeps, request: SendChatMessage, receip
 
     const writeReply = Stream.concat(Stream.fromIterable(Option.toArray(head)), rest).pipe(
       Stream.runForEach(emit),
-      Effect.tapError((error) => Effect.logError("Chat reply failed mid-stream", error)),
+      Effect.tapError((error) =>
+        Effect.logError("Chat reply failed mid-stream").pipe(
+          Effect.annotateLogs(describeModelError(error)),
+        ),
+      ),
       Effect.onExit((exit) =>
         Effect.gen(function* () {
           const tail = yield* afterModel(reply)

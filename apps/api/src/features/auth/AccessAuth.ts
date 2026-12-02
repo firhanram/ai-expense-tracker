@@ -1,7 +1,7 @@
 import { Effect } from "effect"
 import { HttpRouter, HttpServerRequest } from "effect/http"
 import { errorResponse } from "../../ErrorEnvelope.ts"
-import { makeAccessVerifier } from "./AccessToken.ts"
+import { makeAccessVerifier, type Verdict } from "./AccessToken.ts"
 
 /** Routes reachable without a token. Health stays open so uptime checks need no secret. */
 const publicPaths = new Set(["/api/health"])
@@ -55,13 +55,23 @@ const crossSite = () =>
  *   health, so "not public" holds even on a route to the Worker that Access
  *   does not cover. A missing team domain or AUD tag refuses everything
  *   rather than letting everything in.
+ *
+ * A refusal is logged at warning level with why (`auth.reason`) and the
+ * token's non-secret claims, so a 401 the owner sees can be explained.
  */
 export const AccessAuth = (config: {
   readonly teamDomain: string | undefined
   readonly aud: string | undefined
 }) => {
   const { teamDomain, aud } = config
-  const verify = teamDomain && aud ? makeAccessVerifier({ teamDomain, aud }) : async () => false
+  const verify: (token: string) => Promise<Verdict> =
+    teamDomain && aud
+      ? makeAccessVerifier({ teamDomain, aud })
+      : async () => ({
+          valid: false,
+          reason: "error",
+          detail: { error: "Access is not configured" },
+        })
 
   return HttpRouter.middleware(
     (httpEffect) =>
@@ -76,8 +86,18 @@ export const AccessAuth = (config: {
           return yield* httpEffect
         }
         const token = request.headers["cf-access-jwt-assertion"]
-        const valid = token !== undefined && (yield* Effect.promise(() => verify(token)))
-        return yield* valid ? httpEffect : unauthorized()
+        if (token === undefined) {
+          yield* Effect.logWarning("Access token refused").pipe(
+            Effect.annotateLogs({ "auth.reason": "missing-token" }),
+          )
+          return yield* unauthorized()
+        }
+        const verdict = yield* Effect.promise(() => verify(token))
+        if (verdict.valid) return yield* httpEffect
+        yield* Effect.logWarning("Access token refused", verdict.detail).pipe(
+          Effect.annotateLogs({ "auth.reason": verdict.reason }),
+        )
+        return yield* unauthorized()
       }),
     { global: true },
   )
