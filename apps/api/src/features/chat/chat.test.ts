@@ -138,6 +138,85 @@ describe("POST /api/chat", () => {
     expect(bubbles(await history(model.layer))).toEqual([["user", "hi"]])
   })
 
+  describe("a retried message", () => {
+    const messageId = "5f0c1b2e-7d4a-4c3e-9b1a-2f6e8d9c0a11"
+
+    it("is stored under the id the client sent", async () => {
+      const model = scriptedLanguageModel(textReply("Noted."))
+
+      await sendChat(model.layer, { message: "hi", clientDate, messageId })
+
+      const page = await history(model.layer)
+      expect(page.messages.find((message) => message.role === "user")?.id).toBe(messageId)
+    })
+
+    it("is stored once when the same id is sent again after the model failed", async () => {
+      const model = makeFakeLanguageModel((call) =>
+        call === 0 ? unreachable() : textReply("Noted."),
+      )
+
+      const failed = await sendChat(model.layer, { message: "warteg 21rb", clientDate, messageId })
+      const retried = await sendChat(model.layer, { message: "warteg 21rb", clientDate, messageId })
+
+      expect(failed.status).toBe(503)
+      expect(retried.status).toBe(200)
+      expect(bubbles(await history(model.layer))).toEqual([
+        ["assistant", "Noted."],
+        ["user", "warteg 21rb"],
+      ])
+    })
+
+    it("reaches the model once, not as two user messages", async () => {
+      const model = makeFakeLanguageModel((call) =>
+        call === 0 ? unreachable() : textReply("Noted."),
+      )
+
+      await sendChat(model.layer, { message: "warteg 21rb", clientDate, messageId })
+      await sendChat(model.layer, { message: "warteg 21rb", clientDate, messageId })
+
+      const sent = transcript(model.calls[1]!.prompt).filter((line) => line.startsWith("user: "))
+      expect(sent).toEqual(["user: warteg 21rb"])
+    })
+
+    it("gets an id of its own when the id sent is an assistant message's", async () => {
+      const model = scriptedLanguageModel(textReply("One."), textReply("Two."))
+      const first = await sendChat(model.layer, { message: "one", clientDate })
+      const replyId = first.headers.get("x-chat-message-id")!
+
+      const response = await sendChat(model.layer, {
+        message: "two",
+        clientDate,
+        messageId: replyId,
+      })
+
+      expect(response.status).toBe(200)
+      expect(bubbles(await history(model.layer))).toEqual([
+        ["assistant", "Two."],
+        ["user", "two"],
+        ["assistant", "One."],
+        ["user", "one"],
+      ])
+    })
+
+    it("keeps a new message apart from the one before it", async () => {
+      const model = scriptedLanguageModel(textReply("One."), textReply("Two."))
+
+      await sendChat(model.layer, { message: "one", clientDate, messageId })
+      await sendChat(model.layer, {
+        message: "two",
+        clientDate,
+        messageId: "0b8f2a64-3c1d-4e5f-a6b7-c8d9e0f1a2b3",
+      })
+
+      expect(bubbles(await history(model.layer))).toEqual([
+        ["assistant", "Two."],
+        ["user", "two"],
+        ["assistant", "One."],
+        ["user", "one"],
+      ])
+    })
+  })
+
   describe("with the real provider client", () => {
     afterEach(() => {
       vi.unstubAllGlobals()

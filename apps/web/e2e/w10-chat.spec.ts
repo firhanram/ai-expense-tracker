@@ -128,7 +128,9 @@ test("a reply streams in under the message, and history survives a reload", asyn
   await expect(log(page).getByText("buy cloth 70rb")).toBeVisible()
   await expect(log(page).getByText("Logged Rp70.000 at Uniqlo.")).toBeVisible()
   await expect(composer(page)).toHaveValue("")
-  expect(sentBodies(calls)).toEqual([{ message: "buy cloth 70rb", clientDate: "2026-11-25" }])
+  expect(sentBodies(calls)).toEqual([
+    { message: "buy cloth 70rb", clientDate: "2026-11-25", messageId: expect.any(String) },
+  ])
 
   await page.reload()
 
@@ -153,7 +155,9 @@ test("Shift+Enter adds a line and Enter sends", async ({ page }) => {
   await composer(page).press("Enter")
 
   await expect(log(page).getByText("Noted.")).toBeVisible()
-  expect(sentBodies(calls)).toEqual([{ message: "first\nsecond", clientDate: "2026-11-25" }])
+  expect(sentBodies(calls)).toEqual([
+    { message: "first\nsecond", clientDate: "2026-11-25", messageId: expect.any(String) },
+  ])
 })
 
 test("a message sent while a reply streams waits for it, and the composer stays open", async ({
@@ -232,7 +236,9 @@ test("the date picker is keyboard operable and its date goes with the message", 
   await composer(page).press("Enter")
 
   await expect(log(page).getByText("Noted for yesterday.")).toBeVisible()
-  expect(sentBodies(calls)).toEqual([{ message: "lunch 45rb", clientDate: "2026-11-24" }])
+  expect(sentBodies(calls)).toEqual([
+    { message: "lunch 45rb", clientDate: "2026-11-24", messageId: expect.any(String) },
+  ])
   await expect(page.getByRole("button", { name: "Expense date: Today" })).toBeVisible()
 })
 

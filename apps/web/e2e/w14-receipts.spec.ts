@@ -159,7 +159,12 @@ test("attaches from the picker, uploads a downscaled JPEG on send, and sends its
   expect(file.bytes.length).toBeLessThan(photo.length)
   expect(file.bytes.length).toBeLessThan(maxReceiptBytes / 10)
   expect(chats(calls)).toEqual([
-    { message: "here's the indomaret one", clientDate: "2026-11-25", receiptKey: "rk-indomaret" },
+    {
+      message: "here's the indomaret one",
+      clientDate: "2026-11-25",
+      receiptKey: "rk-indomaret",
+      messageId: expect.any(String),
+    },
   ])
 })
 
@@ -173,7 +178,12 @@ test("sends a photo with no words", async ({ page }) => {
 
   await expect(draftCard(page, "Rp146.500")).toBeVisible()
   expect(chats(calls)).toEqual([
-    { message: "Here's a receipt.", clientDate: "2026-11-25", receiptKey: "rk-indomaret" },
+    {
+      message: "Here's a receipt.",
+      clientDate: "2026-11-25",
+      receiptKey: "rk-indomaret",
+      messageId: expect.any(String),
+    },
   ])
 })
 
@@ -190,7 +200,9 @@ test("removes the pending photo with its ×", async ({ page }) => {
   await composer(page).press("Enter")
   await expect(log(page).getByText("Logged.")).toBeVisible()
   expect(uploads(calls)).toHaveLength(0)
-  expect(chats(calls)).toEqual([{ message: "lunch 50rb", clientDate: "2026-11-25" }])
+  expect(chats(calls)).toEqual([
+    { message: "lunch 50rb", clientDate: "2026-11-25", messageId: expect.any(String) },
+  ])
 })
 
 test("takes a photo dropped anywhere over the conversation", async ({ page }) => {

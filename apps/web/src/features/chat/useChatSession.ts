@@ -28,10 +28,18 @@ export type ReplyFailure = SendChatFailureReason | "cut-off"
  * A message as the user sent it. `message` may be empty when a Receipt goes
  * alone; the Receipt is still the photo, uploaded when its turn sends.
  */
-export interface ChatRequest {
+export interface NewChatRequest {
   readonly message: string
   readonly clientDate: IsoDate
   readonly receipt: File | null
+}
+
+/**
+ * A message and the id it is stored under, made when it is sent. A retry
+ * sends the same id, so the server stores the message once.
+ */
+export interface ChatRequest extends NewChatRequest {
+  readonly messageId: string
 }
 
 /** Sends one turn; resolves once the reply starts, like `SendChat`. */
@@ -173,9 +181,13 @@ export const useChatSession = (sendChat: SendTurn) => {
     void run()
   }, [state, online, sendChat, queryClient])
 
-  const send = useCallback((request: ChatRequest) => {
+  const send = useCallback((request: NewChatRequest) => {
     nextId += 1
-    dispatch({ type: "send", id: `local-${nextId}`, request })
+    dispatch({
+      type: "send",
+      id: `local-${nextId}`,
+      request: { ...request, messageId: crypto.randomUUID() },
+    })
   }, [])
 
   const retry = useCallback((id: string) => dispatch({ type: "retry", id }), [])

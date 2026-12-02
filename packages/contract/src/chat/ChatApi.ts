@@ -28,6 +28,12 @@ export const SendChatMessage = Schema.Struct({
   clientDate: IsoDate,
   /** A key from `POST /receipts`: the Receipt image is sent to the model with the message. */
   receiptKey: Schema.optional(ReceiptKey),
+  /**
+   * The id the user message is stored under, made by the client when the
+   * user sends it. A retry sends the same id, so the message is stored, and
+   * shown to the model, once. Made by the server when absent.
+   */
+  messageId: Schema.optional(Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(64))),
 })
 export type SendChatMessage = typeof SendChatMessage.Type
 
